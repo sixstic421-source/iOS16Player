@@ -52,7 +52,7 @@ public class XposedInit implements IXposedHookLoadPackage {
 
     private void hookStatusBarState(ClassLoader cl) {
         try {
-            Class<?> sbStateClass = XposedHelpers.findClass(
+            Class sbStateClass = XposedHelpers.findClass(
                 "com.android.systemui.statusbar.StatusBarStateControllerImpl", cl
             );
             XposedBridge.hookAllMethods(sbStateClass, "setState", new XC_MethodHook() {
@@ -71,7 +71,7 @@ public class XposedInit implements IXposedHookLoadPackage {
 
     private void hookNotificationShadeWindow(ClassLoader cl) {
         try {
-            Class<?> shadeWinClass = XposedHelpers.findClass(
+            Class shadeWinClass = XposedHelpers.findClass(
                 "com.android.systemui.shade.NotificationShadeWindowView", cl
             );
             XposedHelpers.findAndHookMethod(shadeWinClass, "onFinishInflate", new XC_MethodHook() {
@@ -131,7 +131,7 @@ public class XposedInit implements IXposedHookLoadPackage {
             "com.android.systemui.media.MediaControlPanel"
         };
 
-        Class<?> panelClass = null;
+        Class panelClass = null;
         for (String name : candidates) {
             try {
                 panelClass = XposedHelpers.findClass(name, cl);
@@ -223,19 +223,31 @@ public class XposedInit implements IXposedHookLoadPackage {
         player.setBackground(cardDrawable);
         player.setClipToOutline(true);
 
-        ImageView albumView = getFieldView(holder, "albumView", ImageView.class);
-        TextView titleText = getFieldView(holder, "titleText", TextView.class);
-        TextView artistText = getFieldView(holder, "artistText", TextView.class);
-        ViewGroup seamless = getFieldView(holder, "seamless", ViewGroup.class);
-        SeekBar seekBar = getFieldView(holder, "seekBar", SeekBar.class);
-        ImageButton actionPrev = getFieldView(holder, "actionPrev", ImageButton.class);
-        ImageButton actionPlayPause = getFieldView(holder, "actionPlayPause", ImageButton.class);
-        ImageButton actionNext = getFieldView(holder, "actionNext", ImageButton.class);
+        View rawAlbum = getRawFieldView(holder, "albumView");
+        ImageView albumView = (rawAlbum instanceof ImageView) ? (ImageView) rawAlbum : null;
 
-        if (titleText != null) titleText.setTextColor(primaryText);
-        if (artistText != null) artistText.setTextColor(secondaryText);
+        View rawTitle = getRawFieldView(holder, "titleText");
+        TextView titleText = (rawTitle instanceof TextView) ? (TextView) rawTitle : null;
 
-        if (seamless != null) {GradientDrawable pillDrawable = new GradientDrawable();
+        View rawArtist = getRawFieldView(holder, "artistText");
+        TextView artistText = (rawArtist instanceof TextView) ? (TextView) rawArtist : null;
+
+        View rawSeamless = getRawFieldView(holder, "seamless");
+        ViewGroup seamless = (rawSeamless instanceof ViewGroup) ? (ViewGroup) rawSeamless : null;
+
+        View rawSeek = getRawFieldView(holder, "seekBar");
+        SeekBar seekBar = (rawSeek instanceof SeekBar) ? (SeekBar) rawSeek : null;
+
+        View rawPrev = getRawFieldView(holder, "actionPrev");
+ImageButton actionPrev = (rawPrev instanceof ImageButton) ? (ImageButton) rawPrev : null;
+View rawPlay = getRawFieldView(holder, "actionPlayPause");
+ImageButton actionPlayPause = (rawPlay instanceof ImageButton) ? (ImageButton) rawPlay : null;
+View rawNext = getRawFieldView(holder, "actionNext");
+ImageButton actionNext = (rawNext instanceof ImageButton) ? (ImageButton) rawNext : null;
+if (titleText != null) titleText.setTextColor(primaryText);
+if (artistText != null) artistText.setTextColor(secondaryText);
+if (seamless != null) {
+GradientDrawable pillDrawable = new GradientDrawable();
 pillDrawable.setShape(GradientDrawable.RECTANGLE);
 pillDrawable.setCornerRadius(dpToPx(ctx, 16f));
 pillDrawable.setColor(pillBg);
@@ -379,11 +391,10 @@ if (v != null && v.getParent() instanceof ViewGroup) {
 ((ViewGroup) v.getParent()).removeView(v);
 }
 }
-@SuppressWarnings("unchecked")
-private  T getFieldView(Object holder, String fieldName, Class type) {
+private View getRawFieldView(Object holder, String fieldName) {
 try {
 Object val = XposedHelpers.getObjectField(holder, fieldName);
-if (type.isInstance(val)) return (T) val;
+if (val instanceof View) return (View) val;
 } catch (Throwable ignored) {}
 return null;
 }
@@ -418,4 +429,3 @@ ctx.getResources().getDisplayMetrics()
 );
 }
 }
-
