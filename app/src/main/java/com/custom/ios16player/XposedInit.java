@@ -31,8 +31,8 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class XposedInit implements IXposedHookLoadPackage {
 
-    private static final int TAG_APPLIED = 0x7f0b9901;
-    private static final int OVERLAY_ID = 0x7f0b9902;
+    private static final int TAG_SEEK_WRAPPED = 0x7f0b9911;
+    private static final int OVERLAY_ID = 0x7f0b9912;
 
     private volatile int currentSbState = 1;
     private volatile boolean isArtExpanded = false;
@@ -42,8 +42,6 @@ public class XposedInit implements IXposedHookLoadPackage {
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable {
         if (!"com.android.systemui".equals(lpparam.packageName)) return;
-
-        XposedBridge.log("iOS16Player: loaded in SystemUI");
 
         hookStatusBarState(lpparam.classLoader);
         hookNotificationShadeWindow(lpparam.classLoader);
@@ -65,7 +63,7 @@ public class XposedInit implements IXposedHookLoadPackage {
                 }
             });
         } catch (Throwable t) {
-            XposedBridge.log("iOS16Player: StatusBarState hook error: " + t.getMessage());
+            XposedBridge.log("iOS16Player: StatusBarState error: " + t.getMessage());
         }
     }
 
@@ -100,7 +98,7 @@ public class XposedInit implements IXposedHookLoadPackage {
                 }
             });
         } catch (Throwable t) {
-            XposedBridge.log("iOS16Player: ShadeWindow hook error: " + t.getMessage());
+            XposedBridge.log("iOS16Player: ShadeWindow error: " + t.getMessage());
         }
     }
 
@@ -138,11 +136,7 @@ public class XposedInit implements IXposedHookLoadPackage {
                 break;
             } catch (Throwable ignored) {}
         }
-
-        if (panelClass == null) {
-            XposedBridge.log("iOS16Player: MediaControlPanel class not found");
-            return;
-        }
+        if (panelClass == null) return;
 
         XposedBridge.hookAllMethods(panelClass, "bindPlayer", new XC_MethodHook() {
             @Override
@@ -151,7 +145,7 @@ public class XposedInit implements IXposedHookLoadPackage {
                     Object panel = param.thisObject;
                     Object mediaData = param.args.length > 0 ? param.args[0] : null;
                     extractArtwork(panel, mediaData);
-                    styleMediaViewHolder(panel);
+                    applyFrostedAdaptiveStyle(panel);
                 } catch (Throwable t) {
                     XposedBridge.log("iOS16Player: bindPlayer error: " + t.getMessage());
                 }
@@ -178,10 +172,7 @@ public class XposedInit implements IXposedHookLoadPackage {
 
     private View getPlayerRootView(Object panel) {
         try {
-            Object holder = XposedHelpers.getObjectField(panel, "mMediaViewHolder");
-            if (holder == null) {
-                holder = XposedHelpers.callMethod(panel, "getMediaViewHolder");
-            }
+            Object holder = getMediaViewHolder(panel);
             if (holder != null) {
                 return (View) XposedHelpers.getObjectField(holder, "player");
             }
@@ -189,16 +180,19 @@ public class XposedInit implements IXposedHookLoadPackage {
         return null;
     }
 
-    private void styleMediaViewHolder(Object panel) {
-        Object holder = null;
+    private Object getMediaViewHolder(Object panel) {
         try {
-            holder = XposedHelpers.getObjectField(panel, "mMediaViewHolder");
+            Object h = XposedHelpers.getObjectField(panel, "mMediaViewHolder");
+            if (h != null) return h;
         } catch (Throwable ignored) {}
-        if (holder == null) {
-            try {
-                holder = XposedHelpers.callMethod(panel, "getMediaViewHolder");
-            } catch (Throwable ignored) {}
-        }
+        try {
+            return XposedHelpers.callMethod(panel, "getMediaViewHolder");
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private void applyFrostedAdaptiveStyle(Object panel) {
+        Object holder = getMediaViewHolder(panel);
         if (holder == null) return;
 
         ViewGroup player = (ViewGroup) XposedHelpers.getObjectField(holder, "player");
@@ -208,20 +202,35 @@ public class XposedInit implements IXposedHookLoadPackage {
         boolean isDark = (ctx.getResources().getConfiguration().uiMode
             & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
 
-        int cardBg = resolveDynamicColor(ctx, isDark ? "system_neutral1_800" : "system_neutral1_100",
-            isDark ? Color.parseColor("#E61E2229") : Color.parseColor("#E6F2F4F8"));
-        int pillBg = resolveDynamicColor(ctx, isDark ? "system_accent1_700" : "system_accent1_200",
-            isDark ? Color.parseColor("#3B4856") : Color.parseColor("#D3E3FD"));
-        int primaryText = isDark ? Color.parseColor("#F2F4F8") : Color.parseColor("#191C20");
-        int secondaryText = isDark ? Color.parseColor("#B0B7C3") : Color.parseColor("#5C6370");
+        // Адаптивный матово-прозрачный цвет (Monet + мягкий оттенок обложки, альфа ~66%)
+        int baseColor = resolveDynamicColor(
+            ctx,
+            isDark ? "system_neutral1_800" : "system_neutral1_100",
+            isDark ? Color.parseColor("#232B2E") : Color.parseColor("#EEF2F5")
+        );
+        if (currentArtwork != null) {
+            int artTint = extractMutedColor(currentArtwork, baseColor);
+            baseColor = blendColors(baseColor, artTint, 0.22f);
+        }
+        int frostedBg = applyAlpha(baseColor, 0xA8); // ~66% непрозрачности (матовая прозрачность)
 
         GradientDrawable cardDrawable = new GradientDrawable();
         cardDrawable.setShape(GradientDrawable.RECTANGLE);
         cardDrawable.setCornerRadius(dpToPx(ctx, 26f));
-        cardDrawable.setColor(cardBg);
+        cardDrawable.setColor(frostedBg);
 
         player.setBackground(cardDrawable);
         player.setClipToOutline(true);
+
+        // Убираем непрозрачный фон у внутренних контейнеров, если AOSP их красит
+        int bgId = getViewId(ctx, "media_background");
+        if (bgId != 0) {
+            View bgView = player.findViewById(bgId);
+            if (bgView != null) bgView.setVisibility(View.GONE);
+        }
+
+        int primaryText = isDark ? Color.parseColor("#F5F7FA") : Color.parseColor("#181C1F");
+        int secondaryText = isDark ? Color.parseColor("#C2CBD1") : Color.parseColor("#525B61");
 
         View rawAlbum = getRawFieldView(holder, "albumView");
         ImageView albumView = (rawAlbum instanceof ImageView) ? (ImageView) rawAlbum : null;
@@ -232,13 +241,13 @@ public class XposedInit implements IXposedHookLoadPackage {
         View rawArtist = getRawFieldView(holder, "artistText");
         TextView artistText = (rawArtist instanceof TextView) ? (TextView) rawArtist : null;
 
-        View rawSeamless = getRawFieldView(holder, "seamless");
-        ViewGroup seamless = (rawSeamless instanceof ViewGroup) ? (ViewGroup) rawSeamless : null;
-
         View rawSeek = getRawFieldView(holder, "seekBar");
-        SeekBar seekBar = (rawSeek instanceof SeekBar) ? (SeekBar) rawSeek : null;
-
-        View rawPrev = getRawFieldView(holder, "actionPrev");
+SeekBar seekBar = (rawSeek instanceof SeekBar) ? (SeekBar) rawSeek : null;
+View rawElapsed = getRawFieldView(holder, "elapsedTimeView");
+TextView elapsedTime = (rawElapsed instanceof TextView) ? (TextView) rawElapsed : null;
+View rawTotal = getRawFieldView(holder, "totalTimeView");
+TextView totalTime = (rawTotal instanceof TextView) ? (TextView) rawTotal : null;
+View rawPrev = getRawFieldView(holder, "actionPrev");
 ImageButton actionPrev = (rawPrev instanceof ImageButton) ? (ImageButton) rawPrev : null;
 View rawPlay = getRawFieldView(holder, "actionPlayPause");
 ImageButton actionPlayPause = (rawPlay instanceof ImageButton) ? (ImageButton) rawPlay : null;
@@ -246,29 +255,15 @@ View rawNext = getRawFieldView(holder, "actionNext");
 ImageButton actionNext = (rawNext instanceof ImageButton) ? (ImageButton) rawNext : null;
 if (titleText != null) titleText.setTextColor(primaryText);
 if (artistText != null) artistText.setTextColor(secondaryText);
-if (seamless != null) {
-GradientDrawable pillDrawable = new GradientDrawable();
-pillDrawable.setShape(GradientDrawable.RECTANGLE);
-pillDrawable.setCornerRadius(dpToPx(ctx, 16f));
-pillDrawable.setColor(pillBg);
-seamless.setBackground(pillDrawable);
-}
-if (seekBar != null) {
-seekBar.setProgressTintList(ColorStateList.valueOf(primaryText));
-seekBar.setThumbTintList(ColorStateList.valueOf(primaryText));
-}
-int[] extraActions = new int[] {
-getViewId(ctx, "action0"),
-getViewId(ctx, "action4"),
-getViewId(ctx, "actions_overflow")
-};
-for (int id : extraActions) {
-if (id != 0) {
-View v = player.findViewById(id);
-if (v != null) v.setVisibility(View.GONE);
-}
-}
+// Увеличиваем мини-обложку как на 1-м макете (64dp) + скругление 14dp
 if (albumView != null) {
+int targetArtSize = (int) dpToPx(ctx, 64f);
+ViewGroup.LayoutParams lp = albumView.getLayoutParams();
+if (lp != null && (lp.width != targetArtSize || lp.height != targetArtSize)) {
+lp.width = targetArtSize;
+lp.height = targetArtSize;
+albumView.setLayoutParams(lp);
+}
 final float artRadius = dpToPx(ctx, 14f);
 albumView.setScaleType(ImageView.ScaleType.CENTER_CROP);
 albumView.setClipToOutline(true);
@@ -285,111 +280,77 @@ updateFullscreenArtVisibility();
 }
 });
 }
-if (actionPrev != null) actionPrev.setImageTintList(ColorStateList.valueOf(primaryText));
-if (actionNext != null) actionNext.setImageTintList(ColorStateList.valueOf(primaryText));
-if (actionPlayPause != null) {
-actionPlayPause.setImageTintList(ColorStateList.valueOf(primaryText));
-actionPlayPause.setBackground(null);
-}
-if (player.getTag(TAG_APPLIED) == null) {
-player.setTag(TAG_APPLIED, Boolean.TRUE);
-rebuildIosLayout(player, albumView, titleText, artistText, seamless, seekBar, actionPrev, actionPlayPause, actionNext);
-}
-}
-private void rebuildIosLayout(
-ViewGroup root,
-ImageView albumView,
-TextView titleText,
-TextView artistText,
-ViewGroup seamless,
-SeekBar seekBar,
-ImageButton actionPrev,
-ImageButton actionPlayPause,
-ImageButton actionNext
-) {
-Context ctx = root.getContext();
-int pad = (int) dpToPx(ctx, 16f);
-int artSize = (int) dpToPx(ctx, 54f);
-LinearLayout mainCol = new LinearLayout(ctx);
-mainCol.setOrientation(LinearLayout.VERTICAL);
-mainCol.setPadding(pad, pad, pad, pad);
-LinearLayout topRow = new LinearLayout(ctx);
-topRow.setOrientation(LinearLayout.HORIZONTAL);
-topRow.setGravity(Gravity.CENTER_VERTICAL);
-if (albumView != null) {
-detachView(albumView);
-LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(artSize, artSize);
-artLp.setMarginEnd((int) dpToPx(ctx, 12f));
-topRow.addView(albumView, artLp);
-}
-LinearLayout textCol = new LinearLayout(ctx);
-textCol.setOrientation(LinearLayout.VERTICAL);
-LinearLayout.LayoutParams textColLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-textColLp.setMarginEnd((int) dpToPx(ctx, 8f));
-if (titleText != null) {
-detachView(titleText);
-titleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-titleText.setSingleLine(true);
-textCol.addView(titleText);
-}
-if (artistText != null) {
-detachView(artistText);
-artistText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-artistText.setSingleLine(true);
-textCol.addView(artistText);
-}
-topRow.addView(textCol, textColLp);
-if (seamless != null) {
-detachView(seamless);
-topRow.addView(seamless);
-}
-mainCol.addView(topRow, new LinearLayout.LayoutParams(
-ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-));
+// Оставляем волнистый SeekBar, красим в светлый/темный тон и ставим тайминги по краям
 if (seekBar != null) {
-detachView(seekBar);
-LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
-ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-);
-seekLp.topMargin = (int) dpToPx(ctx, 12f);
-seekLp.bottomMargin = (int) dpToPx(ctx, 6f);
-mainCol.addView(seekBar, seekLp);
+seekBar.setProgressTintList(ColorStateList.valueOf(primaryText));
+seekBar.setThumbTintList(ColorStateList.valueOf(primaryText));
+seekBar.setSecondaryProgressTintList(ColorStateList.valueOf(applyAlpha(primaryText, 0x4D)));
+arrangeSeekRowWithTimes(seekBar, elapsedTime, totalTime, primaryText);
 }
-LinearLayout controlsRow = new LinearLayout(ctx);
-controlsRow.setOrientation(LinearLayout.HORIZONTAL);
-controlsRow.setGravity(Gravity.CENTER);
-int btnSize = (int) dpToPx(ctx, 44f);
-int playSize = (int) dpToPx(ctx, 52f);
-int btnGap = (int) dpToPx(ctx, 28f);
-if (actionPrev != null) {
-detachView(actionPrev);
-LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(btnSize, btnSize);
-lp.setMarginEnd(btnGap);
-controlsRow.addView(actionPrev, lp);
-}
+// Увеличиваем центральную кнопку Паузы/Пуска как на 1-м макете
 if (actionPlayPause != null) {
-detachView(actionPlayPause);
-LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(playSize, playSize);
-controlsRow.addView(actionPlayPause, lp);
+actionPlayPause.setBackground(null);
+actionPlayPause.setImageTintList(ColorStateList.valueOf(primaryText));
+actionPlayPause.setScaleType(ImageView.ScaleType.FIT_CENTER);
+actionPlayPause.setScaleX(1.38f);
+actionPlayPause.setScaleY(1.38f);
+}
+if (actionPrev != null) {
+actionPrev.setImageTintList(ColorStateList.valueOf(primaryText));
 }
 if (actionNext != null) {
-detachView(actionNext);
-LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(btnSize, btnSize);
-lp.setMarginStart(btnGap);
-controlsRow.addView(actionNext, lp);
+actionNext.setImageTintList(ColorStateList.valueOf(primaryText));
 }
-mainCol.addView(controlsRow, new LinearLayout.LayoutParams(
-ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-));
-root.removeAllViews();
-root.addView(mainCol, new ViewGroup.LayoutParams(
-ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-));
 }
-private void detachView(View v) {
-if (v != null && v.getParent() instanceof ViewGroup) {
-((ViewGroup) v.getParent()).removeView(v);
+private void arrangeSeekRowWithTimes(SeekBar seekBar, TextView elapsedTime, TextView totalTime, int textColor) {
+if (elapsedTime != null) {
+elapsedTime.setVisibility(View.VISIBLE);
+elapsedTime.setTextColor(textColor);
+elapsedTime.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
 }
+if (totalTime != null) {
+totalTime.setVisibility(View.VISIBLE);
+totalTime.setTextColor(textColor);
+totalTime.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+}
+if (seekBar.getTag(TAG_SEEK_WRAPPED) != null) return;
+if (elapsedTime == null || totalTime == null) return;
+if (!(seekBar.getParent() instanceof ViewGroup)) return;
+ViewGroup parent = (ViewGroup) seekBar.getParent();
+// Если они уже лежат в одном горизонтальном LinearLayout — просто убеждаемся в порядке
+if (parent instanceof LinearLayout && ((LinearLayout) parent).getOrientation() == LinearLayout.HORIZONTAL) {
+seekBar.setTag(TAG_SEEK_WRAPPED, Boolean.TRUE);
+return;
+}
+int index = parent.indexOfChild(seekBar);
+ViewGroup.LayoutParams origLp = seekBar.getLayoutParams();
+parent.removeView(seekBar);
+if (elapsedTime.getParent() instanceof ViewGroup) {
+((ViewGroup) elapsedTime.getParent()).removeView(elapsedTime);
+}
+if (totalTime.getParent() instanceof ViewGroup) {
+((ViewGroup) totalTime.getParent()).removeView(totalTime);
+}
+Context ctx = seekBar.getContext();
+LinearLayout row = new LinearLayout(ctx);
+row.setOrientation(LinearLayout.HORIZONTAL);
+row.setGravity(Gravity.CENTER_VERTICAL);
+LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(
+ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+);
+leftLp.setMarginEnd((int) dpToPx(ctx, 8f));
+row.addView(elapsedTime, leftLp);
+LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
+0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+);
+row.addView(seekBar, seekLp);
+LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(
+ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+);
+rightLp.setMarginStart((int) dpToPx(ctx, 8f));
+row.addView(totalTime, rightLp);
+parent.addView(row, index, origLp);
+seekBar.setTag(TAG_SEEK_WRAPPED, Boolean.TRUE);
 }
 private View getRawFieldView(Object holder, String fieldName) {
 try {
@@ -407,6 +368,35 @@ int id = ctx.getResources().getIdentifier(resName, "color", "android");
 if (id != 0) return ctx.getColor(id);
 } catch (Throwable ignored) {}
 return fallback;
+}
+private int extractMutedColor(Bitmap bmp, int fallback) {
+try {
+Bitmap scaled = Bitmap.createScaledBitmap(bmp, 8, 8, true);
+long r = 0, g = 0, b = 0;
+int count = 0;
+for (int x = 0; x < 8; x++) {
+for (int y = 0; y < 8; y++) {
+int p = scaled.getPixel(x, y);
+r += Color.red(p);
+g += Color.green(p);
+b += Color.blue(p);
+count++;
+}
+}
+return Color.rgb((int) (r / count), (int) (g / count), (int) (b / count));
+} catch (Throwable ignored) {
+return fallback;
+}
+}
+private int blendColors(int c1, int c2, float ratio) {
+float inv = 1f - ratio;
+int r = (int) (Color.red(c1) * inv + Color.red(c2) * ratio);
+int g = (int) (Color.green(c1) * inv + Color.green(c2) * ratio);
+int b = (int) (Color.blue(c1) * inv + Color.blue(c2) * ratio);
+return Color.rgb(r, g, b);
+}
+private int applyAlpha(int color, int alpha) {
+return Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color));
 }
 private Bitmap drawableToBitmap(Drawable drawable) {
 if (drawable instanceof BitmapDrawable) {
